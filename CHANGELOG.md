@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.3.1 — 2026-12-08
+
+- **Capstone Eligibility:** Choose the latest semester to include in the eligibility
+  check. By default, the semester before URMS's current semester is selected so
+  future registrations do not count toward credit totals or required courses.
+
 ## 3.3.0 — 2026-10-25
 
 - **New: Exam Routine Finder.** Upload the university's Exam Schedule Excel file

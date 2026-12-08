@@ -18,8 +18,9 @@ chrome.storage.local.get(['ulabCapstoneResults'], (data) => {
     const notEligible = results.filter(r => r.eligibility === 'Not Eligible').length;
     const errored = results.filter(r => r.error).length;
 
+    const semesterCutoff = results.find(r => r.semesterCutoff)?.semesterCutoff;
     document.getElementById('summary-text').textContent =
-        `${results.length} student(s) checked — ${eligible} eligible, ${notEligible} not eligible${errored ? `, ${errored} error(s)` : ''}.`;
+        `${results.length} student(s) checked up to ${semesterCutoff || 'the selected semester'} — ${eligible} eligible, ${notEligible} not eligible${errored ? `, ${errored} error(s)` : ''}.`;
     document.getElementById('stat-eligible').textContent = eligible;
     document.getElementById('stat-not-eligible').textContent = notEligible;
     document.getElementById('stat-error').textContent = errored;

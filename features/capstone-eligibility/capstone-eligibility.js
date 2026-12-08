@@ -43,7 +43,7 @@
     let root = null;
     let stage = null;
     let currentStep = 1;
-    const TOTAL_STEPS = 3;
+    const TOTAL_STEPS = 4;
 
     function $(id) { return root.querySelector('#' + id); }
 
@@ -193,9 +193,102 @@
         });
     }
 
-    // ── Step 3: Run the eligibility check, then hand off to the report tab ──
+    // ── Step 3: Choose the latest semester to include ───────────────────────
     function showStep3(direction) {
         currentStep = 3;
+        renderShell(`
+            <div class="ulab-step-title">Finding the current semester…</div>
+            <div class="ulab-step-subtitle">Reading the semester currently selected in URMS.</div>
+            <div id="ulab-run-status"><div class="ulab-run-status-msg">⏳ Loading semester information…</div></div>
+            <div class="ulab-wizard-nav">
+                <button class="ulab-secondary-btn" id="ulab-back">← Back</button>
+            </div>
+        `, { direction });
+        $('ulab-back').onclick = () => showStep2('back');
+        loadEligibilitySetup();
+    }
+
+    function previousSemesterRank(rank) {
+        const year = Math.floor(rank / 10);
+        const term = rank % 10;
+        return term === 1 ? (year - 1) * 10 + 3 : rank - 1;
+    }
+
+    function semesterLabelFromRank(rank) {
+        const term = { 1: 'Spring', 2: 'Summer', 3: 'Fall' }[rank % 10];
+        return term ? `${term} ${Math.floor(rank / 10)}` : '';
+    }
+
+    function showSemesterSelection(configuration) {
+        currentStep = 3;
+        const { currentSemesterLabel, currentSemesterRank } = configuration;
+        const defaultRank = previousSemesterRank(currentSemesterRank);
+        const options = [];
+        for (let rank = currentSemesterRank; rank >= 20001; rank--) {
+            const label = semesterLabelFromRank(rank);
+            if (!label) continue;
+            options.push(`<option value="${rank}"${rank === defaultRank ? ' selected' : ''}>${label}</option>`);
+        }
+
+        renderShell(`
+            <div class="ulab-step-title">Select up to which semester</div>
+            <div class="ulab-step-subtitle">
+                Usually, choose the semester before the current one. URMS is currently set to
+                <strong>${currentSemesterLabel}</strong>; courses after your selection will not count
+                toward eligibility.
+            </div>
+            <label for="ulab-semester-cutoff">Include courses through</label>
+            <select id="ulab-semester-cutoff" style="display:block;width:100%;margin-top:6px;padding:10px;border-radius:8px;border:1px solid var(--border);color:var(--text);background:var(--surface);font:inherit">
+                ${options.join('')}
+            </select>
+            <div class="ulab-wizard-nav">
+                <button class="ulab-secondary-btn" id="ulab-back">← Back</button>
+                <button class="ulab-primary-btn" id="ulab-next">Check Eligibility →</button>
+            </div>
+        `);
+        $('ulab-back').onclick = () => showStep2('back');
+        $('ulab-next').onclick = () => {
+            const cutoffRank = Number($('ulab-semester-cutoff').value);
+            showStep4({ ...configuration, cutoffRank, cutoffLabel: semesterLabelFromRank(cutoffRank) });
+        };
+    }
+
+    async function loadEligibilitySetup() {
+        const parser = new DOMParser();
+        const BASE = 'https://urms-awp.ulab.edu.bd';
+        try {
+            const getRes = await fetch(`${BASE}/StudentRegistration`, { credentials: 'include' });
+            if (!getRes.ok) throw new Error(`URMS returned HTTP ${getRes.status} while loading semester information.`);
+            const getDoc = parser.parseFromString(await getRes.text(), 'text/html');
+            const tokenEl = getDoc.querySelector('input[name="__RequestVerificationToken"]');
+            if (!tokenEl) throw new Error('Could not find anti-forgery token. Are you logged in to URMS?');
+            const semesterEl = getDoc.querySelector('input[name="GenaratedCourseList.Semester"], select[name="GenaratedCourseList.Semester"]');
+            if (!semesterEl || !semesterEl.value) throw new Error('Could not find the currently selected semester in URMS.');
+
+            const semesterContext = semesterEl.closest('.col-sm-6') || semesterEl.parentElement;
+            const currentSemesterMatch = (semesterContext ? semesterContext.textContent : '')
+                .replace(/\s+/g, ' ')
+                .match(/(Spring|Summer|Fall)\s+(\d{4})/i);
+            if (!currentSemesterMatch) throw new Error('Could not read the current semester label from URMS.');
+
+            const currentSemesterLabel = `${currentSemesterMatch[1][0].toUpperCase()}${currentSemesterMatch[1].slice(1).toLowerCase()} ${currentSemesterMatch[2]}`;
+            showSemesterSelection({
+                parser,
+                BASE,
+                token: tokenEl.value,
+                semesterId: semesterEl.value,
+                currentSemesterLabel,
+                currentSemesterRank: semesterRank(currentSemesterLabel),
+            });
+        } catch (err) {
+            console.error('[ULAB Capstone Eligibility]', err);
+            setRunStatus(`❌ Error: ${err.message}`);
+        }
+    }
+
+    // ── Step 4: Run the eligibility check, then hand off to the report tab ──
+    function showStep4(configuration) {
+        currentStep = 4;
         renderShell(`
             <div class="ulab-step-title">Checking each student…</div>
             <div class="ulab-step-subtitle">Reading each student's transcript (read-only). May take a moment for large lists.</div>
@@ -203,9 +296,9 @@
             <div class="ulab-wizard-nav">
                 <button class="ulab-secondary-btn" id="ulab-back">← Back</button>
             </div>
-        `, { direction });
-        $('ulab-back').onclick = () => showStep2('back');
-        runEligibilityCheck();
+        `);
+        $('ulab-back').onclick = () => showSemesterSelection(configuration);
+        runEligibilityCheck(configuration);
     }
 
     function setRunStatus(msg) {
@@ -291,7 +384,7 @@
     const ALLOWED_CANONICAL = new Set(ALLOWED_COURSES.map(canonicalCode));
 
     // ── Load one student's transcript and evaluate Capstone eligibility ────
-    async function checkOneStudent(s, { parser, BASE, token, semesterId }) {
+    async function checkOneStudent(s, { parser, BASE, token, semesterId, cutoffRank, cutoffLabel }) {
         const today = new Date();
         const regDateString = [
             String(today.getDate()).padStart(2, '0'),
@@ -332,12 +425,14 @@
 
         const infoCard = findCardByTitle(doc, 'Student Information');
         const studentInfo = parseKeyValueTable(infoCard ? infoCard.querySelector('table') : null);
-        const earnedCredit = parseFloat(studentInfo['Total Credit Hours Completed']) || 0;
+        const reportedEarnedCredit = parseFloat(studentInfo['Total Credit Hours Completed']) || 0;
 
         // Group grades per canonical course code, taking the most recent
         // semester's grade as the course's current status (a retake in a
         // later semester should override an earlier failing grade).
         const byCourse = {};
+        const passedByCutoff = new Set();
+        const completedAfterCutoff = new Map();
         let currentCredit = 0;
         const seenCodes = new Set();
         const courseHistory = [];
@@ -346,11 +441,16 @@
             const rawId = (row['CourseID'] || row['CourseId'] || '').trim();
             if (!rawId) continue;
             const code = canonicalCode(rawId);
-            seenCodes.add(code);
             const grade = (row['Grade'] || '').trim();
             const credit = parseFloat(row['Credit']) || 0;
             const semester = (row['Semester'] || '').trim();
             const rank = semesterRank(semester);
+            if (rank > cutoffRank) {
+                if (PASSING_GRADES.includes(grade)) completedAfterCutoff.set(code, credit);
+                continue;
+            }
+            if (PASSING_GRADES.includes(grade)) passedByCutoff.add(code);
+            seenCodes.add(code);
 
             const attempts = (byCourse[code] = byCourse[code] || []);
             attempts.push({ grade, rank });
@@ -379,6 +479,12 @@
                 isExtra: !ALLOWED_CANONICAL.has(code),
             });
         }
+        let earnedCredit = reportedEarnedCredit;
+        for (const [code, credit] of completedAfterCutoff) {
+            if (!passedByCutoff.has(code)) earnedCredit -= credit;
+        }
+        earnedCredit = Math.max(0, earnedCredit);
+
         let transferredCredit = 0;
         for (const row of transferredCourses) {
             const rawId = (row['CourseID'] || row['CourseId'] || '').trim();
@@ -448,6 +554,7 @@
             name: s.name || urmsName,
             email: email || s.email || '',
             mobile,
+            semesterCutoff: cutoffLabel,
             eligibility: eligible ? 'Eligible' : 'Not Eligible',
             courseStatus,
             earnedCredit,
@@ -460,36 +567,27 @@
         };
     }
 
-    async function runEligibilityCheck() {
+    async function runEligibilityCheck(configuration) {
         const students = PARSED_STUDENTS.filter(s => /^\d{9}$/.test(s.id));
         if (!students.length) {
             setRunStatus('❌ No valid 9-digit IDs found. Please go back and check your entries.');
             return;
         }
 
-        const parser = new DOMParser();
-        const BASE = 'https://urms-awp.ulab.edu.bd';
         const results = [];
 
         try {
-            setRunStatus('⏳ Fetching session token…');
-            const getRes = await fetch(`${BASE}/StudentRegistration`, { credentials: 'include' });
-            const getDoc = parser.parseFromString(await getRes.text(), 'text/html');
-            const tokenEl = getDoc.querySelector('input[name="__RequestVerificationToken"]');
-            if (!tokenEl) throw new Error('Could not find anti-forgery token. Are you logged in to URMS?');
-            let token = tokenEl.value;
-            const semesterEl = getDoc.querySelector('input[name="GenaratedCourseList.Semester"], select[name="GenaratedCourseList.Semester"]');
-            const semesterId = semesterEl ? semesterEl.value : '';
+            const { cutoffLabel } = configuration;
 
             for (let i = 0; i < students.length; i++) {
                 const s = students[i];
                 setRunStatus(`⏳ ${i + 1}/${students.length}: checking ${s.name || s.id}…`);
                 try {
-                    const result = await checkOneStudent(s, { parser, BASE, token, semesterId });
+                    const result = await checkOneStudent(s, configuration);
                     results.push(result);
                 } catch (err) {
                     console.error('[ULAB Capstone Eligibility]', s.id, err);
-                    results.push({ id: s.id, name: s.name, error: err.message });
+                    results.push({ id: s.id, name: s.name, semesterCutoff: cutoffLabel, error: err.message });
                 }
             }
 
